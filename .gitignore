@@ -1,0 +1,10 @@
+/build/
+/out/
+/.vs/
+/third_party/_download/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+/.cache/
+

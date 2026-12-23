@@ -1,0 +1,11 @@
+A
+800
+OBJ
+
+TEXTURE
+PARTICLE_SYSTEM water_gate.pss
+POINT_COUNTS 0 0 0 0
+
+EMITTER water_gate_jet 0 0 0 0 0 0 0
+
+# Water Gate nozzle jet emitter; positioned through XPLMInstance.
