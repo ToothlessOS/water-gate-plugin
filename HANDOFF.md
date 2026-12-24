@@ -20,7 +20,7 @@
 ## 2. 环境、路径、版本
 
 - 仓库：`D:\Projects\water-gate-plugin`，分支 `main`；公开远程 [ToothlessOS/water-gate-plugin](https://github.com/ToothlessOS/water-gate-plugin)，首个发布提交与 `v1.0.0` tag 已推送；发布页 <https://github.com/ToothlessOS/water-gate-plugin/releases/tag/v1.0.0>。
-- README 实机展示：`media/water-gate-cessna-172-approach.webm`（297647 bytes）与 `media/water-gate-cessna-172-rainbow.webm`（153799 bytes），均为 2560×1440、3 秒、24 fps 的无音轨 VP9 WebM 静帧视频。GitHub README 会清洗相对路径 `<video>`，所以 README 的播放器使用 `github.com/user-attachments/assets/...` 原生视频附件 URL（上传副本与 `media/` 内源文件字节一致）；`media/` 保留源文件并从图注链接。之后换片要同时更新源文件、重新上传附件并替换 README URL。
+- README 实机展示：`media/water-gate-cessna-172-approach.webp`（303544 bytes）与 `media/water-gate-cessna-172-rainbow.webp`（181872 bytes），均为原始用户截图的 2560×1440 静态 WebP 图片，使用普通 Markdown 图片语法嵌入。此前误按 WebM 处理的提交（77608f8）已被后续修正提交替换；HEAD 的 `media/` 只保留这两张 WebP。之后换图直接更新 `media/` 文件与 README 图片路径即可。
 - X-Plane：`D:\SteamLibrary\steamapps\common\X-Plane 12`，12.4.4-r2。
 - 部署：`<X-Plane 12>\Resources\plugins\WaterGate\{win_x64\WaterGate.xpl, resources\particles\...}`。
 - 配置：`<X-Plane 12>\Output\preferences\WaterGate.cfg`；日志：`<X-Plane 12>\Log.txt`（`[WaterGate]` 前缀）。

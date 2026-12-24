@@ -6,13 +6,13 @@
 
 ## 实机展示
 
-https://github.com/user-attachments/assets/59eba9f6-1a58-40c9-9589-8a88a700f8a9
+![两辆消防车与 Cessna 172——水门全貌与飞机进近视角](media/water-gate-cessna-172-approach.webp)
 
-*两辆消防车与 Cessna 172——水门全貌与飞机进近视角。源文件：[media/water-gate-cessna-172-approach.webm](media/water-gate-cessna-172-approach.webm)。*
+*水门全貌。*
 
-https://github.com/user-attachments/assets/2da9b30a-443c-4950-8435-e798e1579302
+![Cessna 172 通过水门——水雾中的艺术雾虹](media/water-gate-cessna-172-rainbow.webp)
 
-*Cessna 172 通过水门——水雾中的艺术雾虹。源文件：[media/water-gate-cessna-172-rainbow.webm](media/water-gate-cessna-172-rainbow.webm)。*
+*水雾中的艺术雾虹。*
 
 ## 开发
 
@@ -101,16 +101,16 @@ WaterGate/
 
 ## 实现概览
 
-| 路径 | 内容 |
-| --- | --- |
-| [src/plugin.cpp](src/plugin.cpp) | 插件入口、菜单、规划器、设置窗、实例生命周期、粒子控制与彩虹锚点 |
-| [src/bow_math.cpp](src/bow_math.cpp) | 雾虹亮度/雾量模型、水雾冠轨迹采样与合并 |
-| [src/gate_math.cpp](src/gate_math.cpp) | 水门布局、风阻弹道、俯视屏幕与地面坐标映射 |
-| [src/settings.cpp](src/settings.cpp) / [src/localization.cpp](src/localization.cpp) | 设置解析/保存/裁剪、双语文本 |
-| [src/ui_layout.cpp](src/ui_layout.cpp) | 文本宽度自适配、通知框尺寸、规划底栏共享宽度与车辆颜色标识 |
-| [resources/particles](resources/particles/) | 原生 PSS 定义、程序生成的粒子和雾虹贴图、emitter 对象 |
-| [tools/generate_particles.py](tools/generate_particles.py) | 生成全部粒子贴图、PSS 和 emitter OBJ |
-| [tests](tests/) | C++ 核心数值、设置与本地化回归测试 |
+| 路径                                                                                  | 内容                                |
+| ----------------------------------------------------------------------------------- | --------------------------------- |
+| [src/plugin.cpp](src/plugin.cpp)                                                    | 插件入口、菜单、规划器、设置窗、实例生命周期、粒子控制与彩虹锚点  |
+| [src/bow_math.cpp](src/bow_math.cpp)                                                | 雾虹亮度/雾量模型、水雾冠轨迹采样与合并              |
+| [src/gate_math.cpp](src/gate_math.cpp)                                              | 水门布局、风阻弹道、俯视屏幕与地面坐标映射             |
+| [src/settings.cpp](src/settings.cpp) / [src/localization.cpp](src/localization.cpp) | 设置解析/保存/裁剪、双语文本                   |
+| [src/ui_layout.cpp](src/ui_layout.cpp)                                              | 文本宽度自适配、通知框尺寸、规划底栏共享宽度与车辆颜色标识     |
+| [resources/particles](resources/particles/)                                         | 原生 PSS 定义、程序生成的粒子和雾虹贴图、emitter 对象 |
+| [tools/generate_particles.py](tools/generate_particles.py)                          | 生成全部粒子贴图、PSS 和 emitter OBJ        |
+| [tests](tests/)                                                                     | C++ 核心数值、设置与本地化回归测试               |
 
 雾虹目前是**预着色、面向镜头的艺术叠加层**，不是按水滴视角相关散射计算出的真实雨虹。其几何和亮度细节、以及必须保持的水柱/粒子约束记录在 [HANDOFF.md](HANDOFF.md)。
 
