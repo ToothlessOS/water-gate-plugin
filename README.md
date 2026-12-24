@@ -4,6 +4,16 @@
 
 当前版本为 **v1.0.0**。这是 Water Gate 的首个公开版本：包含顶部规划视角、两辆游戏内置消防车、原生粒子水柱与连续水雾、风阻瞄准、可调的艺术雾虹及中英双语设置。Windows 运行包和 SHA-256 校验值见 [GitHub Releases](https://github.com/ToothlessOS/water-gate-plugin/releases/latest)，详细工程状态见 [HANDOFF.md](HANDOFF.md)。
 
+## 实机展示
+
+https://github.com/user-attachments/assets/59eba9f6-1a58-40c9-9589-8a88a700f8a9
+
+*两辆消防车与 Cessna 172——水门全貌与飞机进近视角。源文件：[media/water-gate-cessna-172-approach.webm](media/water-gate-cessna-172-approach.webm)。*
+
+https://github.com/user-attachments/assets/2da9b30a-443c-4950-8435-e798e1579302
+
+*Cessna 172 通过水门——水雾中的艺术雾虹。源文件：[media/water-gate-cessna-172-rainbow.webm](media/water-gate-cessna-172-rainbow.webm)。*
+
 ## 开发
 
 本插件由 **DeepSeek 4.1 Flash 1214** 与 **DSH（DeepSeek Harness）** 开发。
