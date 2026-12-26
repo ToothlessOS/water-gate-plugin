@@ -45,6 +45,12 @@ inline UiLanguage resolve_language(LanguageSetting setting, int host_language_co
     X(SettingsTitle, "过水门设置", "Water Gate Settings")                                \
     X(SettingsApplyHint, "更改在保存后生效", "Changes apply when you save")               \
     X(SectionWaterGate, "水门", "WATER GATE")                                            \
+    X(SectionTruckModel, "消防车型", "FIRE TRUCK MODEL")                                 \
+    X(TruckModelHint, "左右车辆成对切换", "Both trucks change together")                 \
+    X(TruckModelSmall, "小型消防车", "Small fire truck")                                 \
+    X(TruckModelStriker4x4, "Striker 4×4", "Striker 4×4")                                \
+    X(TruckModelStriker6x6, "Striker 6×6", "Striker 6×6")                                \
+    X(TruckModelStriker8x8, "Striker 8×8", "Striker 8×8")                                \
     X(SectionCamera, "视角与显示", "CAMERA & DISPLAY")                                   \
     X(SectionLanguage, "语言", "LANGUAGE")                                               \
     X(LabelGateSpan, "水门跨度", "Gate span")                                            \

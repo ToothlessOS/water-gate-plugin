@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(WaterGate VERSION 1.0.0 LANGUAGES CXX)
+project(WaterGate VERSION 1.1.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "This initial WaterGate target supports Windows x64 only.")
@@ -26,6 +26,8 @@ add_library(WaterGate MODULE
     src/plugin.cpp
     src/localization.cpp
     src/settings.cpp
+    src/truck_catalog.cpp
+    src/truck_turret.cpp
     src/gate_math.cpp
     src/bow_math.cpp
     src/ui_layout.cpp

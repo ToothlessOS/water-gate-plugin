@@ -59,6 +59,10 @@ Settings default_settings() {
 }
 
 void clamp_settings(Settings& s) {
+    const int model_index = static_cast<int>(s.truck_model);
+    if (model_index < 0 || model_index >= kTruckModelCount) {
+        s.truck_model = TruckModel::SmallFireTruck;
+    }
     if (!std::isfinite(s.gate_span_m)) s.gate_span_m = 50.0f;
     if (!std::isfinite(s.arc_height_m)) s.arc_height_m = 24.0f;
     if (!std::isfinite(s.auto_stop_seconds)) s.auto_stop_seconds = 0.0f;
@@ -117,6 +121,13 @@ bool parse_settings(std::string_view contents, Settings& in_out_settings) {
         bool recognized = true;
         if (key == "version") {
             // Reserved for a future migration.
+        } else if (key == "truck_model") {
+            TruckModel parsed = TruckModel::SmallFireTruck;
+            if (parse_truck_model(value, parsed)) {
+                in_out_settings.truck_model = parsed;
+            } else {
+                recognized = false;
+            }
         } else if (key == "gate_span_m") {
             float parsed = 0.0f;
             if (parse_float(value, parsed)) in_out_settings.gate_span_m = parsed;
@@ -204,7 +215,8 @@ std::string serialize_settings(const Settings& settings) {
     }
 
     std::ostringstream out;
-    out << "version=2\n";
+    out << "version=3\n";
+    out << "truck_model=" << truck_model_info(s.truck_model).key << "\n";
     out << "gate_span_m=" << s.gate_span_m << "\n";
     out << "arc_height_m=" << s.arc_height_m << "\n";
     out << "spray_intensity=" << s.spray_intensity << "\n";

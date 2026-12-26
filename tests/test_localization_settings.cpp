@@ -38,8 +38,17 @@ int run_localization_settings_tests() {
                       "跨度 %.1f 米  ·  弧高 %.1f 米  ·  方向 %03.0f°") == 0);
     CHECK(std::strcmp(text(UiText::PlannerStatsFmt, UiLanguage::English),
                       "Span %.1f m  ·  Arc %.1f m  ·  Heading %03.0f°") == 0);
+    CHECK(std::strcmp(text(UiText::SectionTruckModel, UiLanguage::Chinese), "消防车型") == 0);
+    CHECK(std::strcmp(text(UiText::SectionTruckModel, UiLanguage::English),
+                      "FIRE TRUCK MODEL") == 0);
+    CHECK(std::strcmp(text(UiText::TruckModelSmall, UiLanguage::Chinese), "小型消防车") == 0);
+    CHECK(std::strcmp(text(UiText::TruckModelSmall, UiLanguage::English), "Small fire truck") == 0);
+    CHECK(std::strcmp(text(UiText::TruckModelStriker4x4, UiLanguage::Chinese), "Striker 4×4") == 0);
+    CHECK(std::strcmp(text(UiText::TruckModelStriker6x6, UiLanguage::English), "Striker 6×6") == 0);
+    CHECK(std::strcmp(text(UiText::TruckModelStriker8x8, UiLanguage::English), "Striker 8×8") == 0);
 
     Settings defaults = default_settings();
+    CHECK(defaults.truck_model == TruckModel::SmallFireTruck);
     CHECK(near(defaults.gate_span_m, 50.0f));
     CHECK(near(defaults.arc_height_m, 24.0f));
     CHECK(defaults.spray_intensity == 1);
@@ -56,6 +65,7 @@ int run_localization_settings_tests() {
     }
 
     Settings roundtrip;
+    roundtrip.truck_model = TruckModel::Striker6x6;
     roundtrip.gate_span_m = 72.0f;
     roundtrip.arc_height_m = 31.0f;
     roundtrip.spray_intensity = 2;
@@ -68,9 +78,12 @@ int run_localization_settings_tests() {
     roundtrip.trucks[0] = TruckWaterTuning{1.25f, -6.5f, 0.70f, 1.60f};
     roundtrip.trucks[1] = TruckWaterTuning{0.75f, 8.0f, 1.80f, 0.40f};
     const std::string serialized = serialize_settings(roundtrip);
+    CHECK(serialized.find("version=3\n") == 0);
+    CHECK(serialized.find("truck_model=striker_6x6\n") != std::string::npos);
     Settings loaded;
     loaded.language = LanguageSetting::Auto;
     CHECK(parse_settings(serialized, loaded));
+    CHECK(loaded.truck_model == TruckModel::Striker6x6);
     CHECK(near(loaded.gate_span_m, 72.0f));
     CHECK(near(loaded.arc_height_m, 31.0f));
     CHECK(loaded.spray_intensity == 2);
@@ -89,6 +102,7 @@ int run_localization_settings_tests() {
     }
 
     Settings clamped;
+    clamped.truck_model = static_cast<TruckModel>(99);
     clamped.gate_span_m = 1000.0f;
     clamped.arc_height_m = -4.0f;
     clamped.spray_intensity = 99;
@@ -105,6 +119,7 @@ int run_localization_settings_tests() {
     clamped.trucks[1].stream_scale = 9.0f;
     clamped.trucks[1].mist_scale = -1.0f;
     clamp_settings(clamped);
+    CHECK(clamped.truck_model == TruckModel::SmallFireTruck);
     CHECK(near(clamped.gate_span_m, kMaxGateSpanM));
     CHECK(near(clamped.arc_height_m, kMinArcHeightM));
     CHECK(clamped.spray_intensity == kSprayIntensityCount - 1);
@@ -125,7 +140,17 @@ int run_localization_settings_tests() {
     CHECK(parse_settings("gate_span_m=not-a-number\nunknown=42\nlanguage=en\n", partial));
     CHECK(near(partial.gate_span_m, 50.0f));
     CHECK(partial.language == LanguageSetting::English);
+    CHECK(partial.truck_model == TruckModel::SmallFireTruck);
     CHECK(!parse_settings("unknown=42\n", partial));
+
+    Settings selected = default_settings();
+    CHECK(parse_settings("truck_model=striker_8x8\n", selected));
+    CHECK(selected.truck_model == TruckModel::Striker8x8);
+    CHECK(!parse_settings("truck_model=striker_8x8_hret\n", selected));
+    CHECK(selected.truck_model == TruckModel::Striker8x8);
+    Settings invalid_model = default_settings();
+    CHECK(!parse_settings("truck_model=not-a-model\n", invalid_model));
+    CHECK(invalid_model.truck_model == TruckModel::SmallFireTruck);
 
     // A v1 file without the newer tuning keys loads with neutral per-truck
     // trims instead of losing the old settings.
@@ -136,6 +161,7 @@ int run_localization_settings_tests() {
     CHECK(near(legacy.gate_span_m, 64.0f));
     CHECK(near(legacy.arc_height_m, 22.0f));
     CHECK(legacy.spray_intensity == 2);
+    CHECK(legacy.truck_model == TruckModel::SmallFireTruck);
     CHECK(near(legacy.rainbow_strength, kDefaultRainbowStrength));
     CHECK(near(legacy.trucks[0].speed_scale, 1.0f));
     CHECK(near(legacy.trucks[1].elevation_offset_deg, 0.0f));

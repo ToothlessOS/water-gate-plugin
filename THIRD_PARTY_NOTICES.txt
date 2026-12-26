@@ -5,7 +5,10 @@ Water Gate's own source code and original assets do not currently declare a
 project-wide license. The notices below apply to third-party components.
 
 The release package does not include X-Plane or its built-in fire truck models;
-the plugin references those game assets at runtime. The fire truck models remain
+the plugin references those game assets at runtime. At runtime it may create
+local, plugin-cache copies of the installed Striker model and its referenced
+textures for the water-cannon animation. X-Plane's original files are not
+modified, and the fire truck models, textures, and any derived copies remain
 subject to X-Plane's own license terms.
 
 ------------------------------------------------------------------------------

@@ -14,6 +14,7 @@
 #include "gate_math.h"
 #include "localization.h"
 #include "settings.h"
+#include "truck_turret.h"
 #include "ui_layout.h"
 
 #include <algorithm>
@@ -33,8 +34,6 @@ namespace {
 namespace fs = std::filesystem;
 using namespace watergate;
 
-constexpr float kNozzleHeightM = 2.70f;
-constexpr float kNozzleForwardOffsetM = 0.25f;
 constexpr double kMinCameraHeightM = 22.0;
 constexpr double kMaxCameraHeightM = 220.0;
 constexpr float kEmitterCoreRates[3] = {380.0f, 700.0f, 1100.0f};
@@ -52,9 +51,10 @@ constexpr double kBreakupLifeMultiplier = 2.05;
 constexpr double kMistLifeMultiplier = 2.25;
 constexpr double kMaxWindSpeedMps = 18.0;
 constexpr float kSettingsLogicalW = 760.0f;
-constexpr float kSettingsLogicalH = 1170.0f;
+constexpr float kSettingsLogicalH = 1256.0f;
+constexpr float kSettingsLowerBlockShift = 86.0f;
 constexpr float kDragThresholdPx = 5.0f;
-constexpr char kPluginVersion[] = "1.0.0";
+constexpr char kPluginVersion[] = "1.1.0";
 
 const char* const kSpraySpeedDref = "watergate/spray/speed_mps";
 const char* const kSprayElevationDref = "watergate/spray/elevation_deg";
@@ -65,7 +65,7 @@ const char* const kSprayBreakupDref = "watergate/spray/breakup_rate";
 const char* const kBowStrengthDref = "watergate/bow/strength";
 const char* const kBowSizeDref = "watergate/bow/size_m";
 const char* const kBowRadianceDref = "watergate/bow/radiance";
-constexpr int kCustomDatarefCount = 9;
+constexpr int kCustomDatarefCount = 11;
 
 // --------------------------------------------------------------------------
 // Small utilities and logging
@@ -123,7 +123,6 @@ bool g_enabled = false;
 
 fs::path g_xplane_root;
 fs::path g_plugin_root;
-fs::path g_truck_paths[2];
 fs::path g_emitter_path;
 fs::path g_bow_emitter_path;
 fs::path g_settings_path;
@@ -159,17 +158,35 @@ enum MenuAction : intptr_t {
     kActionSettings = 4,
 };
 
-XPLMObjectRef g_truck_obj[2] = {};
 XPLMObjectRef g_emitter_obj = nullptr;
 XPLMObjectRef g_bow_obj = nullptr;
-bool g_truck_assets_attempted = false;
 bool g_emitter_assets_attempted = false;
-bool g_truck_assets_ok = false;
 bool g_emitter_assets_ok = false;
 
 struct TruckPair {
     XPLMInstanceRef left = nullptr;
     XPLMInstanceRef right = nullptr;
+    bool turret_animated = false;
+};
+
+// Each built-in truck family is loaded lazily and kept until plugin teardown.
+// Keeping the pair cached makes switching back to an earlier model free of
+// disk/texture reloads; instance lifetime remains owned by the gate/planner.
+struct TruckAssets {
+    XPLMObjectRef left = nullptr;
+    XPLMObjectRef right = nullptr;
+    bool attempted = false;
+    bool ok = false;
+    bool turret_animated = false;
+};
+
+std::array<TruckAssets, kTruckModelCount> g_truck_assets = {};
+
+struct TurretMotionState {
+    double current_yaw_deg = 0.0;
+    double current_pitch_deg = 0.0;
+    double target_yaw_deg = 0.0;
+    double target_pitch_deg = 0.0;
 };
 
 struct GateState {
@@ -194,6 +211,8 @@ struct GateState {
     Vec3 bow_anchor_logged;
     double bow_logged_at = -1000.0;
     bool bow_log_initialized = false;
+    TurretMotionState turret[2];
+    bool turret_motion_initialized = false;
 };
 
 struct PlannerState {
@@ -268,9 +287,9 @@ void destroy_notice();
 void show_notice_text(const std::string& message, bool error, double seconds);
 void show_notice(UiText key, bool error);
 void apply_gate_settings_now();
-bool ensure_truck_assets();
+bool ensure_truck_assets(TruckModel model);
 bool ensure_emitter_assets();
-bool create_truck_pair(TruckPair& pair);
+bool create_truck_pair(TruckModel model, TruckPair& pair);
 bool create_emitter_pair(TruckPair& pair);
 bool create_bow_instance(XPLMInstanceRef& instance);
 void destroy_truck_pair(TruckPair& pair);
@@ -304,10 +323,6 @@ bool initialize_paths() {
         g_plugin_root = g_xplane_root / "Resources" / "plugins" / "WaterGate";
     }
 
-    g_truck_paths[0] = g_xplane_root / "Resources" / "default scenery" / "airport scenery" /
-                       "Common_Elements" / "fire_department" / "fire_truck_small_1.obj";
-    g_truck_paths[1] = g_xplane_root / "Resources" / "default scenery" / "airport scenery" /
-                       "Common_Elements" / "fire_department" / "fire_truck_small_2.obj";
     g_emitter_path = g_plugin_root / "resources" / "particles" / "water_gate_emitter.obj";
     g_bow_emitter_path =
         g_plugin_root / "resources" / "particles" / "water_gate_rainbow.obj";
@@ -518,7 +533,8 @@ struct SettingsLayout {
     float top_divider_y = 0.0f;
     float footer_divider_y = 0.0f;
     float apply_baseline = 0.0f;
-    float section_baseline[4] = {};
+    float section_baseline[5] = {};
+    Rect truck_model_buttons[kTruckModelCount];
     float slider_label_baseline[kSliderCount] = {};
     float slider_track_y[kSliderCount] = {};
     Rect slider_track[kSliderCount];
@@ -543,29 +559,38 @@ SettingsLayout make_settings_layout(float w, float h) {
     l.close_button = {w - 50.0f * s, h - 48.0f * s, 34.0f * s, 34.0f * s};
     l.title_baseline = h - 37.0f * s;
     l.top_divider_y = h - 60.0f * s;
-    l.footer_divider_y = h - 1068.0f * s;
-    l.apply_baseline = h - 1040.0f * s;
+    l.footer_divider_y = h - (1068.0f + kSettingsLowerBlockShift) * s;
+    l.apply_baseline = h - (1040.0f + kSettingsLowerBlockShift) * s;
 
-    // Offsets from the top edge keep the upper controls in place while the
-    // per-truck tuning block adds height below the original water-gate group.
+    // Offsets from the top edge keep the upper controls in place. The truck
+    // model selector sits between the water settings and the per-truck block;
+    // everything below it moves down by the same amount.
     l.section_baseline[0] = h - 86.0f * s;
-    l.section_baseline[1] = h - 450.0f * s;
-    l.section_baseline[2] = h - 750.0f * s;
-    l.section_baseline[3] = h - 950.0f * s;
+    l.section_baseline[1] = h - 440.0f * s;
+    l.section_baseline[2] = h - (450.0f + kSettingsLowerBlockShift) * s;
+    l.section_baseline[3] = h - (750.0f + kSettingsLowerBlockShift) * s;
+    l.section_baseline[4] = h - (950.0f + kSettingsLowerBlockShift) * s;
 
     l.slider_label_baseline[0] = h - 118.0f * s;
     l.slider_label_baseline[1] = h - 182.0f * s;
     l.slider_label_baseline[2] = h - 318.0f * s;
-    l.slider_label_baseline[3] = h - 782.0f * s;
-    l.slider_label_baseline[4] = h - 842.0f * s;
+    l.slider_label_baseline[3] = h - (782.0f + kSettingsLowerBlockShift) * s;
+    l.slider_label_baseline[4] = h - (842.0f + kSettingsLowerBlockShift) * s;
     l.slider_label_baseline[kSliderRainbow] = h - 382.0f * s;
 
     l.slider_track_y[0] = h - 141.0f * s;
     l.slider_track_y[1] = h - 205.0f * s;
     l.slider_track_y[2] = h - 341.0f * s;
-    l.slider_track_y[3] = h - 805.0f * s;
-    l.slider_track_y[4] = h - 865.0f * s;
+    l.slider_track_y[3] = h - (805.0f + kSettingsLowerBlockShift) * s;
+    l.slider_track_y[4] = h - (865.0f + kSettingsLowerBlockShift) * s;
     l.slider_track_y[kSliderRainbow] = h - 405.0f * s;
+
+    const float modelGap = 8.0f * s;
+    const float modelWidth = (w - 80.0f * s - 3.0f * modelGap) / 4.0f;
+    for (int i = 0; i < kTruckModelCount; ++i) {
+        l.truck_model_buttons[i] = {40.0f * s + static_cast<float>(i) * (modelWidth + modelGap),
+                                    h - 491.0f * s, modelWidth, 36.0f * s};
+    }
 
     for (int i = 0; i < kSliderCount; ++i) {
         if (i >= kSliderLeftSpeed) continue;
@@ -574,13 +599,18 @@ SettingsLayout make_settings_layout(float w, float h) {
     }
     const float column_gap = 32.0f * s;
     const float column_width = (w - 80.0f * s - column_gap) * 0.5f;
-    constexpr float kTruckLabelOffsets[4] = {510.0f, 562.0f, 614.0f, 666.0f};
-    constexpr float kTruckTrackOffsets[4] = {532.0f, 584.0f, 636.0f, 688.0f};
-    l.truck_heading_baseline = h - 479.0f * s;
+    constexpr float kTruckLabelOffsets[4] = {
+        510.0f + kSettingsLowerBlockShift, 562.0f + kSettingsLowerBlockShift,
+        614.0f + kSettingsLowerBlockShift, 666.0f + kSettingsLowerBlockShift};
+    constexpr float kTruckTrackOffsets[4] = {
+        532.0f + kSettingsLowerBlockShift, 584.0f + kSettingsLowerBlockShift,
+        636.0f + kSettingsLowerBlockShift, 688.0f + kSettingsLowerBlockShift};
+    l.truck_heading_baseline = h - (479.0f + kSettingsLowerBlockShift) * s;
     for (int side = 0; side < 2; ++side) {
         const float column_x = 40.0f * s + static_cast<float>(side) * (column_width + column_gap);
-        l.truck_panel[side] = {column_x - 12.0f * s, h - 714.0f * s, column_width + 24.0f * s,
-                               220.0f * s};
+        l.truck_panel[side] = {column_x - 12.0f * s,
+                               h - (714.0f + kSettingsLowerBlockShift) * s,
+                               column_width + 24.0f * s, 220.0f * s};
         for (int row = 0; row < 4; ++row) {
             const int index = kSliderLeftSpeed + side * 4 + row;
             l.slider_label_baseline[index] = h - kTruckLabelOffsets[row] * s;
@@ -600,11 +630,13 @@ SettingsLayout make_settings_layout(float w, float h) {
         l.intensity_buttons[i] = {40.0f * s + static_cast<float>(i) * (segmentWidth + gap),
                                   h - 292.0f * s, segmentWidth, 34.0f * s};
         l.language_buttons[i] = {40.0f * s + static_cast<float>(i) * (segmentWidth + gap),
-                                 h - 1002.0f * s, segmentWidth, 38.0f * s};
+                                 h - (1002.0f + kSettingsLowerBlockShift) * s, segmentWidth,
+                                 38.0f * s};
     }
 
-    l.hint_center_y = h - 903.0f * s;
-    l.hint_hit = {32.0f * s, h - 931.0f * s, w - 64.0f * s, 50.0f * s};
+    l.hint_center_y = h - (903.0f + kSettingsLowerBlockShift) * s;
+    l.hint_hit = {32.0f * s, h - (931.0f + kSettingsLowerBlockShift) * s, w - 64.0f * s,
+                  50.0f * s};
 
     l.restore = {28.0f * s, 24.0f * s, 156.0f * s, 42.0f * s};
     l.save = {w - 28.0f * s - 160.0f * s, 24.0f * s, 160.0f * s, 42.0f * s};
@@ -798,14 +830,37 @@ void settings_window_draw(XPLMWindowID window_id, void*) {
     c.line(cx - xr, cy - xr, cx + xr, cy + xr, 2.0f * s, close_hover ? accent_bright : text_secondary);
     c.line(cx - xr, cy + xr, cx + xr, cy - xr, 2.0f * s, close_hover ? accent_bright : text_secondary);
 
-    static const UiText kSectionLabels[4] = {UiText::SectionWaterGate, UiText::SectionTruckTuning,
-                                             UiText::SectionCamera, UiText::SectionLanguage};
-    for (int i = 0; i < 4; ++i) {
+    static const UiText kSectionLabels[5] = {
+        UiText::SectionWaterGate, UiText::SectionTruckModel, UiText::SectionTruckTuning,
+        UiText::SectionCamera, UiText::SectionLanguage};
+    for (int i = 0; i < 5; ++i) {
         c.text(40.0f * s, l.section_baseline[i], 13.0f * s, text_section,
                text(kSectionLabels[i], lang));
     }
     c.text(w - 40.0f * s, l.section_baseline[1], 12.0f * s, text_secondary,
+           text(UiText::TruckModelHint, lang), xplm_JustRight);
+    c.text(w - 40.0f * s, l.section_baseline[2], 12.0f * s, text_secondary,
            text(UiText::TruckTuningHint, lang), xplm_JustRight);
+
+    static const UiText kTruckModelLabels[kTruckModelCount] = {
+        UiText::TruckModelSmall, UiText::TruckModelStriker4x4, UiText::TruckModelStriker6x6,
+        UiText::TruckModelStriker8x8};
+    const int selected_model = truck_model_index(g_edit_settings.truck_model);
+    for (int i = 0; i < kTruckModelCount; ++i) {
+        const Rect& r = l.truck_model_buttons[i];
+        const bool selected = selected_model == i;
+        const bool hovered = mouse_in && r.contains(mx, my);
+        c.rect(r.x, r.y, r.w, r.h, selected ? selected_bg : (hovered ? button_hover : button_bg));
+        if (selected) c.outline(r.x, r.y, r.w, r.h, 1.5f * s, accent_bright);
+        float font_px = 15.0f * s;
+        const std::string label = text(kTruckModelLabels[i], lang);
+        const float measured = c.measure(font_px, label);
+        if (measured > r.w - 16.0f * s) {
+            font_px = fit_font_px(font_px, measured, r.w - 16.0f * s);
+        }
+        c.text_center(r.x + r.w * 0.5f, r.y + r.h * 0.5f, font_px,
+                      selected ? accent_bright : text_primary, label);
+    }
 
     static const UiText kTruckTitles[2] = {UiText::TruckLeftTitle, UiText::TruckRightTitle};
     for (int side = 0; side < 2; ++side) {
@@ -920,17 +975,46 @@ void set_settings_close_requested() {
 
 bool commit_edit_settings() {
     clamp_settings(g_edit_settings);
+    const TruckModel previous_model = g_settings.truck_model;
+    const TruckModel next_model = g_edit_settings.truck_model;
+    const bool replace_live_trucks = g_gate.active && previous_model != next_model;
+    TruckPair replacement;
+    if (replace_live_trucks) {
+        if (!ensure_truck_assets(next_model)) {
+            show_notice(UiText::ErrMissingTruck, true);
+            WG_ERROR("Could not switch active gate to fire truck model %s: assets unavailable.",
+                     truck_model_info(next_model).key);
+            return false;
+        }
+        if (!create_truck_pair(next_model, replacement)) {
+            show_notice(UiText::ErrAssetLoad, true);
+            WG_ERROR("Could not create instances for fire truck model %s; keeping %s.",
+                     truck_model_info(next_model).key, truck_model_info(previous_model).key);
+            return false;
+        }
+    }
     if (!save_settings_file(g_edit_settings)) {
+        if (replacement.left != nullptr || replacement.right != nullptr) {
+            destroy_truck_pair(replacement);
+        }
         show_notice(UiText::ErrSettingsSave, true);
         return false;
     }
     g_settings = g_edit_settings;
+    if (replace_live_trucks) {
+        destroy_truck_pair(g_gate.trucks);
+        g_gate.trucks = replacement;
+        g_gate.turret_motion_initialized = false;
+        WG_INFO("Active gate switched to fire truck model %s (left/green=%s, right/red=%s).",
+                truck_model_info(next_model).key, truck_model_info(next_model).left_asset,
+                truck_model_info(next_model).right_asset);
+    }
     WG_INFO("Settings saved: span=%.1f arc=%.1f intensity=%d autostop=%.1f pan=%.2f zoom=%.2f "
-            "rainbow=%.0f%% hints=%d language=%d",
+            "rainbow=%.0f%% hints=%d language=%d truck_model=%s",
             g_settings.gate_span_m, g_settings.arc_height_m, g_settings.spray_intensity,
             g_settings.auto_stop_seconds, g_settings.pan_speed, g_settings.zoom_speed,
             g_settings.rainbow_strength * 100.0f, g_settings.show_hints ? 1 : 0,
-            static_cast<int>(g_settings.language));
+            static_cast<int>(g_settings.language), truck_model_info(g_settings.truck_model).key);
     WG_INFO("Truck water saved: L speed=%.2fx elev=%+.1f deg core=%.2fx mist=%.2fx | "
             "R speed=%.2fx elev=%+.1f deg core=%.2fx mist=%.2fx",
             g_settings.trucks[0].speed_scale, g_settings.trucks[0].elevation_offset_deg,
@@ -979,6 +1063,12 @@ int settings_window_mouse(XPLMWindowID window_id, int x, int y, XPLMMouseStatus 
             if (l.slider_hit[i].contains(lx, ly)) {
                 g_settings_drag_slider = i;
                 apply_slider_from_x(g_edit_settings, i, lx, l);
+                return 1;
+            }
+        }
+        for (int i = 0; i < kTruckModelCount; ++i) {
+            if (l.truck_model_buttons[i].contains(lx, ly)) {
+                g_edit_settings.truck_model = static_cast<TruckModel>(i);
                 return 1;
             }
         }
@@ -1720,27 +1810,137 @@ void show_notice(UiText key, bool error) {
 // Instance and asset helpers
 // --------------------------------------------------------------------------
 
-bool ensure_truck_assets() {
-    if (g_truck_assets_attempted) return g_truck_assets_ok;
-    g_truck_assets_attempted = true;
-    g_truck_assets_ok = false;
-    for (int i = 0; i < 2; ++i) {
-        const std::string path = path_utf8(g_truck_paths[i]);
-        if (!fs::exists(g_truck_paths[i])) {
-            WG_ERROR("Built-in fire truck model not found: %s", path.c_str());
-            return false;
-        }
-        g_truck_obj[i] = XPLMLoadObject(path.c_str());
-        if (g_truck_obj[i] == nullptr) {
-            WG_ERROR("XPLMLoadObject failed for built-in fire truck: %s", path.c_str());
-            if (g_truck_obj[0] != nullptr) XPLMUnloadObject(g_truck_obj[0]);
-            g_truck_obj[0] = nullptr;
-            g_truck_obj[1] = nullptr;
-            return false;
-        }
-        WG_INFO("Loaded built-in fire truck %d: %s", i + 1, path.c_str());
+bool build_rigged_truck_asset(const fs::path& source_path, const fs::path& cache_dir,
+                              const TurretRigSpec& rig, const char* model_key,
+                              fs::path& out_path) {
+    std::error_code ec;
+    const std::uintmax_t source_size = fs::file_size(source_path, ec);
+    if (ec || source_size != rig.source_size_bytes) {
+        WG_WARN("Unsupported built-in Striker revision for %s (size=%llu, expected=%zu); "
+                "using static model.",
+                model_key, static_cast<unsigned long long>(source_size), rig.source_size_bytes);
+        return false;
     }
-    g_truck_assets_ok = true;
+    std::ifstream input(source_path, std::ios::binary);
+    if (!input) {
+        WG_WARN("Could not read built-in Striker asset for local rig: %s",
+                path_utf8(source_path).c_str());
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    const std::string source = buffer.str();
+    std::string rigged;
+    std::string error;
+    if (!rig_truck_obj_text(source, rig, rigged, error)) {
+        WG_WARN("Could not rig %s: %s; using static model.", path_utf8(source_path).c_str(),
+                error.c_str());
+        return false;
+    }
+    std::string with_textures;
+    if (!rewrite_rig_texture_paths(rigged, source_path.parent_path(), cache_dir, with_textures,
+                                   error)) {
+        WG_WARN("Could not redirect textures for %s: %s; using static model.",
+                path_utf8(source_path).c_str(), error.c_str());
+        return false;
+    }
+    fs::create_directories(cache_dir, ec);
+    if (ec) {
+        WG_WARN("Could not create turret rig cache directory %s: %s; using static model.",
+                path_utf8(cache_dir).c_str(), ec.message().c_str());
+        return false;
+    }
+    out_path = cache_dir / fs::u8path(path_utf8(source_path.stem()) + "_watergate_rig.obj");
+    std::ofstream output(out_path, std::ios::binary | std::ios::trunc);
+    if (output) {
+        output.write(with_textures.data(), static_cast<std::streamsize>(with_textures.size()));
+        output.flush();
+    }
+    if (!output || !output.good()) {
+        WG_WARN("Could not write turret rig cache %s; using static model.",
+                path_utf8(out_path).c_str());
+        return false;
+    }
+    WG_INFO("Built local animated turret OBJ (%zu bytes): %s", with_textures.size(),
+            path_utf8(out_path).c_str());
+    return true;
+}
+
+bool ensure_truck_assets(TruckModel model) {
+    TruckAssets& assets = g_truck_assets[static_cast<std::size_t>(truck_model_index(model))];
+    if (assets.attempted) return assets.ok;
+    assets.attempted = true;
+    assets.ok = false;
+    assets.turret_animated = false;
+
+    const TruckModelInfo& info = truck_model_info(model);
+    const fs::path directory = g_xplane_root / "Resources" / "default scenery" / "airport scenery" /
+                               "Common_Elements" / "fire_department";
+    const char* const filenames[2] = {info.left_asset, info.right_asset};
+    std::array<fs::path, 2> original_paths;
+    for (int i = 0; i < 2; ++i) {
+        original_paths[static_cast<std::size_t>(i)] = directory / fs::u8path(filenames[i]);
+        if (!fs::exists(original_paths[static_cast<std::size_t>(i)])) {
+            WG_ERROR("Built-in fire truck model not found for %s: %s", info.key,
+                     path_utf8(original_paths[static_cast<std::size_t>(i)]).c_str());
+            return false;
+        }
+    }
+
+    std::array<fs::path, 2> load_paths = original_paths;
+    bool use_animation = false;
+    if (const TurretRigSpec* rig = truck_turret_rig(model)) {
+        const fs::path cache_dir = g_plugin_root / "cache" / "turret_rig";
+        std::array<fs::path, 2> rig_paths;
+        bool rigged = true;
+        for (int i = 0; i < 2; ++i) {
+            if (!build_rigged_truck_asset(original_paths[static_cast<std::size_t>(i)], cache_dir,
+                                          *rig, info.key, rig_paths[static_cast<std::size_t>(i)])) {
+                rigged = false;
+                break;
+            }
+        }
+        if (rigged) {
+            load_paths = rig_paths;
+            use_animation = true;
+        }
+    }
+
+    auto load_pair = [&](const std::array<fs::path, 2>& paths) {
+        for (int i = 0; i < 2; ++i) {
+            const fs::path& path = paths[static_cast<std::size_t>(i)];
+            const std::string path_string = path_utf8(path);
+            XPLMObjectRef& object = (i == 0) ? assets.left : assets.right;
+            object = XPLMLoadObject(path_string.c_str());
+            if (object == nullptr) {
+                WG_ERROR("XPLMLoadObject failed for built-in fire truck %s (%s): %s", info.key,
+                         use_animation ? "animated rig" : "static", path_string.c_str());
+                if (assets.left != nullptr) XPLMUnloadObject(assets.left);
+                if (assets.right != nullptr) XPLMUnloadObject(assets.right);
+                assets.left = nullptr;
+                assets.right = nullptr;
+                return false;
+            }
+            WG_INFO("Loaded built-in fire truck model=%s side=%s mode=%s: %s", info.key,
+                    i == 0 ? "left/green" : "right/red",
+                    use_animation ? "animated-rig" : "static", path_string.c_str());
+        }
+        return true;
+    };
+
+    bool loaded = load_pair(load_paths);
+    if (!loaded && use_animation) {
+        WG_WARN("Animated turret OBJ failed to load for %s; falling back to the stock static pair.",
+                info.key);
+        use_animation = false;
+        loaded = load_pair(original_paths);
+    }
+    if (!loaded) return false;
+    assets.turret_animated = use_animation;
+    assets.ok = true;
+    WG_INFO("Truck pair ready: model=%s turret=%s nozzle forward=%.4fm lateral=%.5fm height=%.5fm",
+            info.key, use_animation ? "animated" : "static", info.nozzle_forward_m,
+            info.nozzle_lateral_m, info.nozzle_height_m);
     return true;
 }
 
@@ -1785,27 +1985,33 @@ bool ensure_emitter_assets() {
 }
 
 void unload_assets() {
-    if (g_truck_obj[0] != nullptr) XPLMUnloadObject(g_truck_obj[0]);
-    if (g_truck_obj[1] != nullptr) XPLMUnloadObject(g_truck_obj[1]);
+    for (TruckAssets& assets : g_truck_assets) {
+        if (assets.left != nullptr) XPLMUnloadObject(assets.left);
+        if (assets.right != nullptr) XPLMUnloadObject(assets.right);
+        assets = TruckAssets{};
+    }
     if (g_emitter_obj != nullptr) XPLMUnloadObject(g_emitter_obj);
     if (g_bow_obj != nullptr) XPLMUnloadObject(g_bow_obj);
-    g_truck_obj[0] = nullptr;
-    g_truck_obj[1] = nullptr;
     g_emitter_obj = nullptr;
     g_bow_obj = nullptr;
-    g_truck_assets_attempted = false;
     g_emitter_assets_attempted = false;
-    g_truck_assets_ok = false;
     g_emitter_assets_ok = false;
 }
 
-bool create_truck_pair(TruckPair& pair) {
-    if (!ensure_truck_assets()) return false;
+bool create_truck_pair(TruckModel model, TruckPair& pair) {
+    if (!ensure_truck_assets(model)) return false;
+    const TruckAssets& assets =
+        g_truck_assets[static_cast<std::size_t>(truck_model_index(model))];
     const char* no_datarefs[] = {nullptr};
-    pair.left = XPLMCreateInstance(g_truck_obj[0], no_datarefs);
-    pair.right = XPLMCreateInstance(g_truck_obj[1], no_datarefs);
+    const char* turret_datarefs[] = {kTurretYawDref, kTurretPitchDref, nullptr};
+    const char** datarefs = assets.turret_animated ? turret_datarefs : no_datarefs;
+    pair.left = XPLMCreateInstance(assets.left, datarefs);
+    pair.right = XPLMCreateInstance(assets.right, datarefs);
+    pair.turret_animated = assets.turret_animated;
     if (pair.left == nullptr || pair.right == nullptr) {
-        WG_ERROR("XPLMCreateInstance failed for a fire truck.");
+        WG_ERROR("XPLMCreateInstance failed for fire truck model %s (%s).",
+                 truck_model_info(model).key,
+                 assets.turret_animated ? "animated rig" : "static");
         destroy_truck_pair(pair);
         return false;
     }
@@ -1862,6 +2068,7 @@ void destroy_truck_pair(TruckPair& pair) {
     if (pair.right != nullptr) XPLMDestroyInstance(pair.right);
     pair.left = nullptr;
     pair.right = nullptr;
+    pair.turret_animated = false;
 }
 
 void destroy_emitter_pair(TruckPair& pair) {
@@ -1902,10 +2109,27 @@ void set_truck_pair(TruckPair& pair, Vec2 centre, double fallback_ground, double
     double right_ground = fallback_ground;
     probe_ground(layout.left.x, layout.left.z, left_ground);
     probe_ground(layout.right.x, layout.right.z, right_ground);
+    const float rest_pose[2] = {0.0f, 0.0f};
     set_instance_position(pair.left, layout.left.x, left_ground, layout.left.z, 0.0,
-                          layout.left_heading_deg, 0.0, nullptr);
+                          layout.left_heading_deg, 0.0,
+                          pair.turret_animated ? rest_pose : nullptr);
     set_instance_position(pair.right, layout.right.x, right_ground, layout.right.z, 0.0,
-                          layout.right_heading_deg, 0.0, nullptr);
+                          layout.right_heading_deg, 0.0,
+                          pair.turret_animated ? rest_pose : nullptr);
+}
+
+void set_active_truck_instances(const GateLayout& layout, double left_ground,
+                                double right_ground) {
+    const float left_pose[2] = {static_cast<float>(g_gate.turret[0].current_yaw_deg),
+                                static_cast<float>(g_gate.turret[0].current_pitch_deg)};
+    const float right_pose[2] = {static_cast<float>(g_gate.turret[1].current_yaw_deg),
+                                 static_cast<float>(g_gate.turret[1].current_pitch_deg)};
+    set_instance_position(g_gate.trucks.left, layout.left.x, left_ground, layout.left.z, 0.0,
+                          layout.left_heading_deg, 0.0,
+                          g_gate.trucks.turret_animated ? left_pose : nullptr);
+    set_instance_position(g_gate.trucks.right, layout.right.x, right_ground, layout.right.z, 0.0,
+                          layout.right_heading_deg, 0.0,
+                          g_gate.trucks.turret_animated ? right_pose : nullptr);
 }
 
 Vec3 read_local_wind() {
@@ -1997,10 +2221,7 @@ void update_gate_instances(bool log_aim) {
     double right_ground = centre_ground;
     probe_ground(layout.left.x, layout.left.z, left_ground);
     probe_ground(layout.right.x, layout.right.z, right_ground);
-    set_instance_position(g_gate.trucks.left, layout.left.x, left_ground, layout.left.z, 0.0,
-                          layout.left_heading_deg, 0.0, nullptr);
-    set_instance_position(g_gate.trucks.right, layout.right.x, right_ground, layout.right.z, 0.0,
-                          layout.right_heading_deg, 0.0, nullptr);
+    set_active_truck_instances(layout, left_ground, right_ground);
 
     if (!g_gate.spraying || g_gate.emitters.left == nullptr || g_gate.emitters.right == nullptr ||
         g_gate.bow == nullptr) {
@@ -2012,27 +2233,7 @@ void update_gate_instances(bool log_aim) {
     const double apex_y = centre_ground + g_gate.arc_height;
     const Vec3 wind = read_local_wind();
 
-    const Vec2 left_forward = heading_vector(layout.left_heading_deg);
-    const Vec2 right_forward = heading_vector(layout.right_heading_deg);
-    const double left_nozzle_x = layout.left.x + left_forward.x * kNozzleForwardOffsetM;
-    const double left_nozzle_z = layout.left.z + left_forward.z * kNozzleForwardOffsetM;
-    const double left_nozzle_y = left_ground + kNozzleHeightM;
-    const double right_nozzle_x = layout.right.x + right_forward.x * kNozzleForwardOffsetM;
-    const double right_nozzle_z = layout.right.z + right_forward.z * kNozzleForwardOffsetM;
-    const double right_nozzle_y = right_ground + kNozzleHeightM;
-
-    const WindAim left_base = drag_apex_aim(
-        Vec3{cx - left_nozzle_x, apex_y - left_nozzle_y, cz - left_nozzle_z}, wind,
-        kJetDragPerSecond);
-    const WindAim right_base = drag_apex_aim(
-        Vec3{cx - right_nozzle_x, apex_y - right_nozzle_y, cz - right_nozzle_z}, wind,
-        kJetDragPerSecond);
-    if (left_base.speed_mps <= 0.0 || right_base.speed_mps <= 0.0) {
-        WG_WARN("Water aim produced a non-positive speed; emitter positions left unchanged.");
-        update_bow_effect();
-        return;
-    }
-
+    const TruckModelInfo& truck_info = truck_model_info(g_settings.truck_model);
     const auto apply_truck_tuning = [&](const WindAim& base, const TruckWaterTuning& tuning) {
         WindAim tuned = base;
         const double speed = base.speed_mps * static_cast<double>(tuning.speed_scale);
@@ -2056,8 +2257,104 @@ void update_gate_instances(bool log_aim) {
         // fallback if external weather/wind makes a trimmed launch invalid.
         return base;
     };
-    const WindAim left_aim = apply_truck_tuning(left_base, g_settings.trucks[0]);
-    const WindAim right_aim = apply_truck_tuning(right_base, g_settings.trucks[1]);
+
+    WindAim left_aim;
+    WindAim right_aim;
+    double left_nozzle_x = 0.0;
+    double left_nozzle_y = 0.0;
+    double left_nozzle_z = 0.0;
+    double right_nozzle_x = 0.0;
+    double right_nozzle_y = 0.0;
+    double right_nozzle_z = 0.0;
+    int left_turret_iterations = 0;
+    int right_turret_iterations = 0;
+
+    if (g_gate.trucks.turret_animated) {
+        const TurretRigSpec* rig = truck_turret_rig(g_settings.truck_model);
+        if (rig == nullptr) {
+            WG_ERROR("Animated truck instance has no turret rig specification.");
+            update_bow_effect();
+            return;
+        }
+        const TurretAimSolution left_solution =
+            solve_turret_aim(truck_info, *rig, layout.left_heading_deg, layout.left,
+                             left_ground, Vec2{cx, cz}, apex_y, wind, g_settings.trucks[0],
+                             kJetDragPerSecond);
+        const TurretAimSolution right_solution =
+            solve_turret_aim(truck_info, *rig, layout.right_heading_deg, layout.right,
+                             right_ground, Vec2{cx, cz}, apex_y, wind, g_settings.trucks[1],
+                             kJetDragPerSecond);
+        if (!left_solution.valid || !right_solution.valid) {
+            WG_WARN("Turret aim produced no valid solution; emitter positions left unchanged.");
+            update_bow_effect();
+            return;
+        }
+        left_aim = left_solution.aim;
+        right_aim = right_solution.aim;
+        left_turret_iterations = left_solution.iterations;
+        right_turret_iterations = right_solution.iterations;
+        const auto world_mouth = [](const Vec3& local, double heading_deg, double ground,
+                                    double origin_x, double origin_z, double& out_x, double& out_y,
+                                    double& out_z) {
+            const double heading = heading_deg * kDegToRad;
+            const double c = std::cos(heading);
+            const double s = std::sin(heading);
+            out_x = origin_x + local.x * c - local.z * s;
+            out_y = ground + local.y;
+            out_z = origin_z + local.x * s + local.z * c;
+        };
+        world_mouth(left_solution.mouth_local, layout.left_heading_deg, left_ground,
+                    layout.left.x, layout.left.z, left_nozzle_x, left_nozzle_y, left_nozzle_z);
+        world_mouth(right_solution.mouth_local, layout.right_heading_deg, right_ground,
+                    layout.right.x, layout.right.z, right_nozzle_x, right_nozzle_y,
+                    right_nozzle_z);
+
+        const TurretAngles left_angles = left_solution.angles;
+        const TurretAngles right_angles = right_solution.angles;
+        if (!g_gate.turret_motion_initialized) {
+            g_gate.turret[0].current_yaw_deg = left_angles.yaw_deg;
+            g_gate.turret[0].current_pitch_deg = left_angles.pitch_deg;
+            g_gate.turret[1].current_yaw_deg = right_angles.yaw_deg;
+            g_gate.turret[1].current_pitch_deg = right_angles.pitch_deg;
+            g_gate.turret_motion_initialized = true;
+        }
+        g_gate.turret[0].target_yaw_deg = left_angles.yaw_deg;
+        g_gate.turret[0].target_pitch_deg = left_angles.pitch_deg;
+        g_gate.turret[1].target_yaw_deg = right_angles.yaw_deg;
+        g_gate.turret[1].target_pitch_deg = right_angles.pitch_deg;
+        set_active_truck_instances(layout, left_ground, right_ground);
+        if (!left_solution.converged || !right_solution.converged) {
+            WG_WARN("Turret aim did not fully converge (L %d iters %.4f/%.4f, R %d iters "
+                    "%.4f/%.4f); using last iterate.",
+                    left_solution.iterations, left_angles.yaw_deg, left_angles.pitch_deg,
+                    right_solution.iterations, right_angles.yaw_deg, right_angles.pitch_deg);
+        }
+    } else {
+        const TruckNozzleOffset left_nozzle =
+            truck_nozzle_offset(truck_info, layout.left_heading_deg);
+        const TruckNozzleOffset right_nozzle =
+            truck_nozzle_offset(truck_info, layout.right_heading_deg);
+        const double nozzle_height = static_cast<double>(truck_info.nozzle_height_m);
+        left_nozzle_x = layout.left.x + left_nozzle.x;
+        left_nozzle_z = layout.left.z + left_nozzle.z;
+        left_nozzle_y = left_ground + nozzle_height;
+        right_nozzle_x = layout.right.x + right_nozzle.x;
+        right_nozzle_z = layout.right.z + right_nozzle.z;
+        right_nozzle_y = right_ground + nozzle_height;
+        const WindAim left_base = drag_apex_aim(
+            Vec3{cx - left_nozzle_x, apex_y - left_nozzle_y, cz - left_nozzle_z}, wind,
+            kJetDragPerSecond);
+        const WindAim right_base = drag_apex_aim(
+            Vec3{cx - right_nozzle_x, apex_y - right_nozzle_y, cz - right_nozzle_z}, wind,
+            kJetDragPerSecond);
+        if (left_base.speed_mps <= 0.0 || right_base.speed_mps <= 0.0) {
+            WG_WARN("Water aim produced a non-positive speed; emitter positions left unchanged.");
+            update_bow_effect();
+            return;
+        }
+        left_aim = apply_truck_tuning(left_base, g_settings.trucks[0]);
+        right_aim = apply_truck_tuning(right_base, g_settings.trucks[1]);
+    }
     float left_core_rate = kEmitterCoreRates[intensity] * g_settings.trucks[0].stream_scale;
     float left_mist_rate = kEmitterMistRates[intensity] * g_settings.trucks[0].mist_scale;
     float left_breakup_rate =
@@ -2151,7 +2448,8 @@ void update_gate_instances(bool log_aim) {
     WG_INFO("Water aim: span=%.1f arc=%.1f | L speed=%.2f pitch=%.2f apex=%.2f life=%.2f rates "
             "core=%.0f mist=%.0f breakup=%.0f | R speed=%.2f pitch=%.2f apex=%.2f life=%.2f rates "
             "core=%.0f mist=%.0f breakup=%.0f | wind=%.1f m/s toward %.0f deg | trims "
-            "L[%.2fx,%+.1fdeg,%.2fx,%.2fx] R[%.2fx,%+.1fdeg,%.2fx,%.2fx]",
+            "L[%.2fx,%+.1fdeg,%.2fx,%.2fx] R[%.2fx,%+.1fdeg,%.2fx,%.2fx] | turret "
+            "L yaw=%+.2f pitch=%.2f iters=%d R yaw=%+.2f pitch=%.2f iters=%d",
             g_gate.span, g_gate.arc_height, left_aim.speed_mps, left_aim.elevation_deg,
             left_aim.time_to_apex_s, left_ttl, left_core_rate, left_mist_rate, left_breakup_rate,
             right_aim.speed_mps, right_aim.elevation_deg, right_aim.time_to_apex_s, right_ttl,
@@ -2160,7 +2458,56 @@ void update_gate_instances(bool log_aim) {
             g_settings.trucks[0].elevation_offset_deg, g_settings.trucks[0].stream_scale,
             g_settings.trucks[0].mist_scale, g_settings.trucks[1].speed_scale,
             g_settings.trucks[1].elevation_offset_deg, g_settings.trucks[1].stream_scale,
-            g_settings.trucks[1].mist_scale);
+            g_settings.trucks[1].mist_scale, g_gate.turret[0].target_yaw_deg,
+            g_gate.turret[0].target_pitch_deg, left_turret_iterations,
+            g_gate.turret[1].target_yaw_deg, g_gate.turret[1].target_pitch_deg,
+            right_turret_iterations);
+}
+
+bool advance_turret_motion(double elapsed_seconds) {
+    if (!g_gate.active || !g_gate.spraying || !g_gate.trucks.turret_animated ||
+        !g_gate.turret_motion_initialized) {
+        return false;
+    }
+    constexpr double kTurretFollowTauS = 0.18;
+    const double dt = std::clamp(elapsed_seconds, 0.0, 0.25);
+    if (!(dt > 0.0)) return false;
+    const double alpha = 1.0 - std::exp(-dt / kTurretFollowTauS);
+    bool moved = false;
+    for (TurretMotionState& turret : g_gate.turret) {
+        const double yaw_delta =
+            normalize_signed_deg(turret.target_yaw_deg - turret.current_yaw_deg);
+        const double pitch_delta = turret.target_pitch_deg - turret.current_pitch_deg;
+        if (std::fabs(yaw_delta) > 0.01 || std::fabs(pitch_delta) > 0.01) {
+            moved = true;
+        }
+        if (std::fabs(yaw_delta) <= 0.02) {
+            turret.current_yaw_deg = turret.target_yaw_deg;
+        } else {
+            turret.current_yaw_deg =
+                normalize_signed_deg(turret.current_yaw_deg + yaw_delta * alpha);
+        }
+        if (std::fabs(pitch_delta) <= 0.02) {
+            turret.current_pitch_deg = turret.target_pitch_deg;
+        } else {
+            turret.current_pitch_deg += pitch_delta * alpha;
+        }
+    }
+    if (!moved) return false;
+    double cx = 0.0;
+    double cy = 0.0;
+    double cz = 0.0;
+    XPLMWorldToLocal(g_gate.center_lat, g_gate.center_lon, g_gate.center_alt, &cx, &cy, &cz);
+    double centre_ground = cy;
+    probe_ground(cx, cz, centre_ground);
+    const GateLayout layout =
+        compute_gate_layout(Vec2{cx, cz}, g_gate.gate_yaw, g_gate.span);
+    double left_ground = centre_ground;
+    double right_ground = centre_ground;
+    probe_ground(layout.left.x, layout.left.z, left_ground);
+    probe_ground(layout.right.x, layout.right.z, right_ground);
+    set_active_truck_instances(layout, left_ground, right_ground);
+    return true;
 }
 
 void apply_gate_settings_now() {
@@ -2199,6 +2546,7 @@ void toggle_spray() {
     }
     g_gate.spraying = true;
     g_gate.spray_started_at = static_cast<double>(XPLMGetElapsedTime());
+    g_gate.turret_motion_initialized = false;
     update_gate_instances(true);
     update_menu_state();
     show_notice(UiText::ToastSprayResumed, false);
@@ -2279,7 +2627,7 @@ void start_planning() {
     if (g_settings_window != nullptr) {
         close_settings_window();
     }
-    if (!ensure_truck_assets()) {
+    if (!ensure_truck_assets(g_settings.truck_model)) {
         show_notice(UiText::ErrMissingTruck, true);
         return;
     }
@@ -2344,7 +2692,7 @@ void start_planning() {
         show_notice(UiText::ErrAssetLoad, true);
         return;
     }
-    if (!create_truck_pair(g_planner.preview)) {
+    if (!create_truck_pair(g_settings.truck_model, g_planner.preview)) {
         XPLMDestroyWindow(g_planner_window);
         g_planner_window = nullptr;
         g_planner = PlannerState{};
@@ -2507,9 +2855,9 @@ float flight_loop_callback(float elapsed_since_last_call, float, int, void*) {
             const double dz = wind.z - g_gate.aim_wind_mps.z;
             if (dx * dx + dy * dy + dz * dz > 0.12 * 0.12) {
                 update_gate_instances(true);
-            } else {
-                update_bow_effect();
             }
+            advance_turret_motion(elapsed_since_last_call);
+            update_bow_effect();
         }
     }
 
@@ -2533,7 +2881,7 @@ bool register_custom_datarefs() {
     const char* names[kCustomDatarefCount] = {
         kSpraySpeedDref,   kSprayElevationDref, kSprayCoreDref, kSprayMistDref,
         kSprayJetTtlDref, kSprayBreakupDref,   kBowStrengthDref, kBowSizeDref,
-        kBowRadianceDref,
+        kBowRadianceDref,  kTurretYawDref,     kTurretPitchDref,
     };
     bool all_ok = true;
     for (int i = 0; i < kCustomDatarefCount; ++i) {

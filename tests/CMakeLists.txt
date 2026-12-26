@@ -4,8 +4,12 @@ add_executable(watergate_core_tests
     test_gate_math.cpp
     test_bow_math.cpp
     test_ui_layout.cpp
+    test_truck_catalog.cpp
+    test_truck_turret.cpp
     ../src/localization.cpp
     ../src/settings.cpp
+    ../src/truck_catalog.cpp
+    ../src/truck_turret.cpp
     ../src/gate_math.cpp
     ../src/bow_math.cpp
     ../src/ui_layout.cpp

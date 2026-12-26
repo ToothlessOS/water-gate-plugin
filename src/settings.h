@@ -1,6 +1,7 @@
 #pragma once
 
 #include "localization.h"
+#include "truck_catalog.h"
 
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@ struct TruckWaterTuning {
 };
 
 struct Settings {
+    TruckModel truck_model = TruckModel::SmallFireTruck;
     float gate_span_m = 50.0f;
     float arc_height_m = 24.0f;
     int spray_intensity = 1;  // 0 light, 1 standard, 2 heavy
